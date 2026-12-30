@@ -1,23 +1,136 @@
 import curses
+import json
+import os
+import socket
 import subprocess
+import tempfile
 from ytmusicapi import YTMusic
 
-def menu(stdscr, songs):
-    curses.curs_set(0)
-    curses.start_color()
-    curses.init_pair(1, 117, curses.COLOR_BLACK)
-    curses.init_pair(2, curses.COLOR_BLACK, 15)
-    pos = 0
+SOCK = os.path.join(tempfile.gettempdir(), "musicli.sock")
+
+HELP = [
+    "P / Space : pause, play",
+    "D : forward 10s",
+    "A : back 10s",
+    "W : forward 1m",
+    "S : back 1m",
+    "L : song list",
+    "B : back to now playing",
+    "Q : quit to terminal",
+]
+
+def ask(command):
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(1)
+            s.connect(SOCK)
+            msg = json.dumps({"command": command, "request_id": 1}) + "\n"
+            s.sendall(msg.encode())
+            for line in s.makefile():
+                reply = json.loads(line)
+                if reply.get("request_id") == 1:
+                    return reply.get("data")
+    except OSError:
+        return None
+
+def clock(sec):
+    sec = int(sec or 0)
+    return f"{sec // 60}:{sec % 60:02}"
+
+def center(stdscr, y, text, style=0):
+    h, w = stdscr.getmaxyx()
+    x = max(0, (w - len(text)) // 2)
+    if y < h:
+        try:
+            stdscr.addnstr(y, x, text, max(1, w - x - 1), style)
+        except curses.error:
+            pass
+
+def top_row(stdscr, rows):
+    return max(0, (stdscr.getmaxyx()[0] - rows) // 2)
+
+def draw_help(stdscr):
+    top = top_row(stdscr, len(HELP) + 2)
+    center(stdscr, top, "HELP", curses.A_BOLD)
+    size = max(len(line) for line in HELP)
+    for i in range(len(HELP)):
+        center(stdscr, top + 2 + i, HELP[i].ljust(size))
+
+def draw_player(stdscr, song):
+    pos = ask(["get_property", "time-pos"])
+    dur = ask(["get_property", "duration"])
+    status = "Now Playing"
+    if pos is None:
+        status = "Loading..."
+    elif ask(["get_property", "pause"]):
+        status = "Paused"
+    size = max(1, min(30, stdscr.getmaxyx()[1] - 4))
+    filled = 0
+    if pos and dur:
+        filled = int(size * pos / dur)
+    bar = "#" * filled + "-" * (size - filled)
+
+    top = top_row(stdscr, 8)
+    center(stdscr, top, status)
+    center(stdscr, top + 2, song["title"], curses.color_pair(1) | curses.A_BOLD)
+    center(stdscr, top + 3, song["artists"][0]["name"])
+    center(stdscr, top + 4, bar, curses.color_pair(1))
+    center(stdscr, top + 5, clock(pos) + " / " + clock(dur))
+    center(stdscr, top + 7, "Press h for help")
+
+def play(stdscr, song):
+    url = "https://music.youtube.com/watch?v=" + song["videoId"]
+    proc = subprocess.Popen(
+        ["mpv", "--no-video", "--no-terminal", "--input-ipc-server=" + SOCK, url],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stdscr.timeout(500)
+    show_help = False
+    try:
+        while proc.poll() is None:
+            stdscr.erase()
+            if show_help:
+                draw_help(stdscr)
+            else:
+                draw_player(stdscr, song)
+            try:
+                key = stdscr.getkey().lower()
+            except curses.error:
+                continue
+            if key == "h":
+                show_help = True
+            elif key == "b":
+                show_help = False
+            elif key in (" ", "p"):
+                ask(["cycle", "pause"])
+            elif key == "d":
+                ask(["seek", 10])
+            elif key == "a":
+                ask(["seek", -10])
+            elif key == "w":
+                ask(["seek", 60])
+            elif key == "s":
+                ask(["seek", -60])
+            elif key == "l":
+                break
+            elif key == "q":
+                return True
+    finally:
+        proc.terminate()
+        proc.wait()
+        stdscr.timeout(-1)
+    return False
+
+def menu(stdscr, songs, pos):
     while True:
         stdscr.erase()
-        stdscr.addstr(1, 2, "Enter: play  q: quit")
-        width = stdscr.getmaxyx()[1] - 3
+        top = top_row(stdscr, len(songs) + 2)
+        center(stdscr, top, "Enter: play  q: quit")
         for i in range(len(songs)):
             line = songs[i]["title"] + " - " + songs[i]["artists"][0]["name"]
             style = curses.color_pair(1)
             if i == pos:
                 style = curses.color_pair(2)
-            stdscr.addnstr(3 + i, 2, line, width, style)
+            center(stdscr, top + 2 + i, line, style)
         key = stdscr.getkey()
         if key == "KEY_UP":
             pos = (pos - 1) % len(songs)
@@ -25,15 +138,27 @@ def menu(stdscr, songs):
             pos = (pos + 1) % len(songs)
         elif key == "\n":
             return pos
-        elif key == "q":
+        elif key in ("q", "Q"):
             return None
+
+def app(stdscr, songs):
+    curses.curs_set(0)
+    curses.start_color()
+    curses.init_pair(1, 117, curses.COLOR_BLACK)
+    curses.init_pair(2, curses.COLOR_BLACK, 15)
+    choice = 0
+    while True:
+        choice = menu(stdscr, songs, choice)
+        if choice is None:
+            break
+        if play(stdscr, songs[choice]):
+            break
 
 query = input("Search: ")
 songs = YTMusic().search(query, filter="songs")[:5]
 
-while songs:
-    choice = curses.wrapper(menu, songs)
-    if choice is None:
-        break
-    url = "https://music.youtube.com/watch?v=" + songs[choice]["videoId"]
-    subprocess.run(["mpv", "--no-video", url])
+if songs:
+    curses.wrapper(app, songs)
+else:
+    print("No songs found")
+

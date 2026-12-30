@@ -120,11 +120,41 @@ def play(stdscr, song):
         stdscr.timeout(-1)
     return False
 
+def search(stdscr, yt):
+    text = ""
+    message = ""
+    while True:
+        stdscr.erase()
+        top = top_row(stdscr, 6)
+        center(stdscr, top, "MusiCLI", curses.color_pair(1) | curses.A_BOLD)
+        center(stdscr, top + 2, "Search: " + text + "_")
+        center(stdscr, top + 4, message)
+        center(stdscr, top + 5, "Enter: search  Esc: quit")
+        key = stdscr.get_wch()
+        if key == "\n" and text.strip():
+            stdscr.erase()
+            center(stdscr, top + 2, "Searching...")
+            stdscr.refresh()
+            try:
+                songs = yt.search(text, filter="songs")[:5]
+            except Exception:
+                message = "Search failed, check internet"
+                continue
+            if songs:
+                return songs
+            message = "No songs found"
+        elif key == "\x1b":
+            return None
+        elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            text = text[:-1]
+        elif isinstance(key, str) and key.isprintable():
+            text = text + key
+
 def menu(stdscr, songs, pos):
     while True:
         stdscr.erase()
         top = top_row(stdscr, len(songs) + 2)
-        center(stdscr, top, "Enter: play  q: quit")
+        center(stdscr, top, "Enter: play  s: search  q: quit")
         for i in range(len(songs)):
             line = songs[i]["title"] + " - " + songs[i]["artists"][0]["name"]
             style = curses.color_pair(1)
@@ -138,27 +168,27 @@ def menu(stdscr, songs, pos):
             pos = (pos + 1) % len(songs)
         elif key == "\n":
             return pos
+        elif key in ("s", "S"):
+            return -1
         elif key in ("q", "Q"):
             return None
 
-def app(stdscr, songs):
+def app(stdscr, yt):
     curses.curs_set(0)
+    curses.set_escdelay(25)
     curses.start_color()
     curses.init_pair(1, 117, curses.COLOR_BLACK)
     curses.init_pair(2, curses.COLOR_BLACK, 15)
+    songs = search(stdscr, yt)
     choice = 0
-    while True:
+    while songs:
         choice = menu(stdscr, songs, choice)
         if choice is None:
             break
-        if play(stdscr, songs[choice]):
+        if choice == -1:
+            songs = search(stdscr, yt)
+            choice = 0
+        elif play(stdscr, songs[choice]):
             break
 
-query = input("Search: ")
-songs = YTMusic().search(query, filter="songs")[:5]
-
-if songs:
-    curses.wrapper(app, songs)
-else:
-    print("No songs found")
-
+curses.wrapper(app, YTMusic())

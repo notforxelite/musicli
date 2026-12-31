@@ -6,7 +6,10 @@ import subprocess
 import tempfile
 from ytmusicapi import YTMusic
 
-SOCK = os.path.join(tempfile.gettempdir(), "musicli.sock")
+if os.name == "nt":
+    SOCK = r"\\.\pipe\musicli"
+else:
+    SOCK = os.path.join(tempfile.gettempdir(), "musicli.sock")
 
 HELP = [
     "P / Space : pause, play",
@@ -19,17 +22,24 @@ HELP = [
     "Q : quit to terminal",
 ]
 
+def answer(f):
+    for line in iter(f.readline, b""):
+        reply = json.loads(line)
+        if reply.get("request_id") == 1:
+            return reply.get("data")
+
 def ask(command):
+    msg = (json.dumps({"command": command, "request_id": 1}) + "\n").encode()
     try:
+        if os.name == "nt":
+            with open(SOCK, "r+b", buffering=0) as f:
+                f.write(msg)
+                return answer(f)
         with socket.socket(socket.AF_UNIX) as s:
             s.settimeout(1)
             s.connect(SOCK)
-            msg = json.dumps({"command": command, "request_id": 1}) + "\n"
-            s.sendall(msg.encode())
-            for line in s.makefile():
-                reply = json.loads(line)
-                if reply.get("request_id") == 1:
-                    return reply.get("data")
+            s.sendall(msg)
+            return answer(s.makefile("rb"))
     except OSError:
         return None
 
@@ -131,7 +141,7 @@ def search(stdscr, yt):
         center(stdscr, top + 4, message)
         center(stdscr, top + 5, "Enter: search  Esc: quit")
         key = stdscr.get_wch()
-        if key == "\n" and text.strip():
+        if key in ("\n", "\r") and text.strip():
             stdscr.erase()
             center(stdscr, top + 2, "Searching...")
             stdscr.refresh()
@@ -166,7 +176,7 @@ def menu(stdscr, songs, pos):
             pos = (pos - 1) % len(songs)
         elif key == "KEY_DOWN":
             pos = (pos + 1) % len(songs)
-        elif key == "\n":
+        elif key in ("\n", "\r"):
             return pos
         elif key in ("s", "S"):
             return -1
@@ -175,10 +185,14 @@ def menu(stdscr, songs, pos):
 
 def app(stdscr, yt):
     curses.curs_set(0)
-    curses.set_escdelay(25)
+    if hasattr(curses, "set_escdelay"):
+        curses.set_escdelay(25)
     curses.start_color()
-    curses.init_pair(1, 117, curses.COLOR_BLACK)
-    curses.init_pair(2, curses.COLOR_BLACK, 15)
+    blue, white = curses.COLOR_CYAN, curses.COLOR_WHITE
+    if curses.COLORS >= 256:
+        blue, white = 117, 15
+    curses.init_pair(1, blue, curses.COLOR_BLACK)
+    curses.init_pair(2, curses.COLOR_BLACK, white)
     songs = search(stdscr, yt)
     choice = 0
     while songs:
